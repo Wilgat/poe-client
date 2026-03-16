@@ -10,12 +10,13 @@
 extern void inject_auto_follow_script(WebKitWebView *web_view);
 
 // List of bot URLs that should trigger auto-follow
+// (excluded: START_PAGE and API_PAGE)
 static const char *auto_follow_urls[] = {
     ROCKYLINUX_PAGE,
     CIRCUIT_ANALYSIS,
     CIRCUIT_DESIGNER,
     ESP32_MASTER,
-    KOTIN_MASTER,
+    KOTIN_MASTER,           // note: probably should be KOTLIN_MASTER in project.h
     NA_NEWS,
     OPENCART_MASTER,
     POKADOTJS_AI,
@@ -23,6 +24,21 @@ static const char *auto_follow_urls[] = {
     RUST_MASTER,
     STORY_UNIVERSE,
     SVG_ICON_DESIGNER,
+    TESLA_CHINESE,
+    BIANQUE,
+    RY_IOT,
+    JY_FRAME,
+    JY_GENERATOR,
+    JY_IOT,
+    JY_QUARTZ,
+    JY_SYSTEM,
+    RUOYI,
+    LIGHTS,
+    SDK,
+    SPRINGBOOT,
+    SHELL,
+    FASHION,
+    YIJING,
     NULL  // sentinel
 };
 
@@ -44,20 +60,43 @@ static void on_uri_changed(GObject *object, GParamSpec *pspec, gpointer user_dat
     WebKitWebView *web_view = WEBKIT_WEB_VIEW(object);
     const gchar *uri = webkit_web_view_get_uri(web_view);
 
-    // Update the URL entry (your original behavior)
-    if (uri && strlen(uri) > 0) {
+    // Update the URL entry (original behavior)
+    if (uri && *uri != '\0') {
         gtk_entry_set_text(GTK_ENTRY(user_data), uri);
     }
 
-    // NEW: Check if the loaded page is one of the auto-follow bots
-    if (uri) {
-        for (int i = 0; auto_follow_urls[i] != NULL; i++) {
-            if (g_strcmp0(uri, auto_follow_urls[i]) == 0) {
-                // Schedule safe delayed injection
-                g_timeout_add(500, delayed_auto_follow, web_view);
-                break;  // no need to check further
-            }
+    if (!uri || *uri == '\0') {
+        g_print("[URI-CHANGED] uri is empty or NULL → skipping auto-follow check\n");
+        return;
+    }
+
+    g_print("[URI-CHANGED] Loaded:  %s\n", uri);
+
+    gboolean should_follow = FALSE;
+
+    for (int i = 0; auto_follow_urls[i] != NULL; i++) {
+        const char *target = auto_follow_urls[i];
+
+        if (g_strcmp0(uri, target) == 0) {
+            should_follow = TRUE;
+            g_print("[AUTO-FOLLOW] HIT → %s  (index %d)\n", target, i);
+            break;
         }
+
+        // Optional: show near-misses (very helpful during debugging)
+        if (g_str_has_prefix(uri, target) || g_strrstr(uri, target) != NULL) {
+            g_print("[AUTO-FOLLOW] PARTIAL match (not exact): %s  ←  %s\n", uri, target);
+        }
+    }
+
+    if (should_follow) {
+        // Increase delay slightly if you see many misses → give page more time to render buttons
+        guint delay_ms = 800;   // ← was 500 — try 600–1200 depending on connection/speed
+
+        g_print("[AUTO-FOLLOW] Scheduling injection in %u ms...\n", delay_ms);
+        g_timeout_add(delay_ms, delayed_auto_follow, web_view);
+    } else {
+        g_print("[AUTO-FOLLOW] MISS — not in auto_follow_urls list\n");
     }
 }
 

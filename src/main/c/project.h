@@ -6,7 +6,7 @@
 #define PROJECT_NAME "POE Client (client)"
 #define VERSION_MAJOR 1
 #define VERSION_MINOR 0
-#define VERSION_PATCH 1
+#define VERSION_PATCH 2
 #define START_PAGE "https://poe.com"
 #define API_PAGE START_PAGE "/api_key"
 #define CIRCUIT_ANALYSIS "https://poe.com/Circuit-Analysis-AI"

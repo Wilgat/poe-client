@@ -1,222 +1,209 @@
+// menu_bookmark_poe.c
 #include "menu_bookmark_poe.h"
 #include "auto_follow.h"
+#include <string.h>
+#include <glib.h>
 
+// ──────────────────────────────────────────────
+// URLs that should be auto-clicked (excluded: START_PAGE and API_PAGE)
+// ──────────────────────────────────────────────
+static const char *autoclick_bot_urls[] = {
+    CIRCUIT_ANALYSIS,
+    CIRCUIT_DESIGNER,
+    ESP32_MASTER,
+    KOTIN_MASTER,
+    NA_NEWS,
+    OPENCART_MASTER,
+    POKADOTJS_AI,
+    PYTHON_YODA,
+    RUST_MASTER,
+    STORY_UNIVERSE,
+    SVG_ICON_DESIGNER,
+    TESLA_CHINESE,
+    BIANQUE,
+    RY_IOT,
+    JY_FRAME,
+    JY_GENERATOR,
+    JY_IOT,
+    JY_QUARTZ,
+    JY_SYSTEM,
+    RUOYI,
+    ROCKYLINUX_PAGE,
+    LIGHTS,
+    SDK,
+    SPRINGBOOT,
+    SHELL,
+    FASHION,
+    YIJING,
+    NULL   // sentinel value
+};
+
+// ──────────────────────────────────────────────
+// AutoClick state (file scope)
+// ──────────────────────────────────────────────
+static guint autoclick_timeout_id = 0;
+static int   autoclick_current_index = -1;
+static WebKitWebView *autoclick_web_view = NULL;
+static GtkEntry      *autoclick_url_entry = NULL;
+
+// ──────────────────────────────────────────────
+// Auto-follow injection (delayed)
+// ──────────────────────────────────────────────
 static gboolean delayed_inject(gpointer user_data)
 {
     WebKitWebView *web_view = WEBKIT_WEB_VIEW(user_data);
 
-    if (!WEBKIT_IS_WEB_VIEW(web_view)) {
-        return G_SOURCE_REMOVE;
+    if (WEBKIT_IS_WEB_VIEW(web_view)) {
+        inject_auto_follow_script(web_view);
     }
 
-    inject_auto_follow_script(web_view);
-
-    // Do not repeat
     return G_SOURCE_REMOVE;
 }
 
+// ──────────────────────────────────────────────
+// Called when page load finishes → schedule auto-follow
+// ──────────────────────────────────────────────
 static void on_load_finished(WebKitWebView *web_view,
-                             WebKitLoadEvent load_event,  // ← value, not pointer!
+                             WebKitLoadEvent load_event,
                              gpointer user_data)
 {
-    g_print("[MENU BOOKMARK] inside on_load_finished!\n");
+    if (load_event == WEBKIT_LOAD_FINISHED) {
+        g_timeout_add(100, delayed_inject, web_view);
+        g_signal_handlers_disconnect_by_func(web_view, on_load_finished, NULL);
+    }
+}
 
+// ──────────────────────────────────────────────
+// AutoClick: load next bot page every ~12 seconds
+// ──────────────────────────────────────────────
+static gboolean autoclick_next_page(gpointer user_data)
+{
+    GtkEntry *entry = GTK_ENTRY(user_data);
+
+    if (autoclick_current_index < 0 ||
+        autoclick_bot_urls[autoclick_current_index] == NULL ||
+        !WEBKIT_IS_WEB_VIEW(autoclick_web_view)) {
+        // finished or invalid state
+        autoclick_timeout_id = 0;
+        autoclick_current_index = -1;
+        autoclick_web_view = NULL;
+        autoclick_url_entry = NULL;
+        g_print("[AUTOCLICK] Sequence finished or cancelled\n");
+        return G_SOURCE_REMOVE;
+    }
+
+    const char *url = autoclick_bot_urls[autoclick_current_index];
+    g_print("[AUTOCLICK] %2d → %s\n", autoclick_current_index, url);
+
+    load_page(autoclick_web_view, url);
+    if (entry) {
+        gtk_entry_set_text(entry, url);
+    }
+
+    autoclick_current_index++;
+    return G_SOURCE_CONTINUE;
+}
+
+// ──────────────────────────────────────────────
+// Start the AutoClick sequence
+// ──────────────────────────────────────────────
+void on_autoclick_activate(GtkMenuItem *item, gpointer user_data)
+{
+    GtkEntry *url_entry = GTK_ENTRY(user_data);
+
+    WebKitWebView *web_view = g_object_get_data(G_OBJECT(url_entry), "web_view");
     if (!WEBKIT_IS_WEB_VIEW(web_view)) {
-        g_print("[MENU BOOKMARK] web_view invalid — exiting\n");
+        g_warning("[AUTOCLICK] Cannot find valid web_view");
         return;
     }
 
-    g_print("[MENU BOOKMARK] load_event value = %d\n", (int)load_event);
-    // don't use pointer of load_event, it will crash
-    // it is enum, compare it directly
-    if (load_event == WEBKIT_LOAD_FINISHED) {
-        g_print("[MENU BOOKMARK] WEBKIT_LOAD_FINISHED — scheduling injection\n");
-        g_timeout_add(100, delayed_inject, web_view);
-
-        g_signal_handlers_disconnect_by_func(web_view, on_load_finished, NULL);
-        g_print("[MENU BOOKMARK] handler disconnected\n");
+    // Stop any existing sequence
+    if (autoclick_timeout_id != 0) {
+        g_source_remove(autoclick_timeout_id);
+        autoclick_timeout_id = 0;
     }
 
-    g_print("[MENU BOOKMARK] on_load_finished exit\n");
+    autoclick_web_view   = web_view;
+    autoclick_url_entry  = url_entry;
+    autoclick_current_index = 0;
+
+    // Load first page immediately
+    autoclick_next_page(url_entry);
+
+    // Then schedule the rest (adjust seconds to taste: 4 sec recommended)
+    autoclick_timeout_id = g_timeout_add_seconds(4, autoclick_next_page, url_entry);
+
+    g_print("[AUTOCLICK] Sequence started\n");
 }
 
-void on_menu_item_clicked(GtkMenuItem *menu_item, gpointer user_data) {
-    const gchar *url = user_data; // Get the URL from user data
-    GtkEntry *entry = GTK_ENTRY(g_object_get_data(G_OBJECT(menu_item), "url_entry"));
-    
-    // Retrieve the web view from the entry's user data
+// ──────────────────────────────────────────────
+// Single bookmark clicked
+// ──────────────────────────────────────────────
+void on_menu_item_clicked(GtkMenuItem *menu_item, gpointer user_data)
+{
+    const gchar *url = (const gchar *)user_data;
+    GtkEntry *entry = g_object_get_data(G_OBJECT(menu_item), "url_entry");
+
     WebKitWebView *web_view = g_object_get_data(G_OBJECT(entry), "web_view");
     if (WEBKIT_IS_WEB_VIEW(web_view)) {
         load_page(web_view, url);
-        
-        // Update the URL entry with the new URL
         gtk_entry_set_text(entry, url);
 
-        // Auto-follow for Rocky Linux and the additional bots
-        if (g_strcmp0(url, ROCKYLINUX_PAGE) == 0 ||
-            g_strcmp0(url, CIRCUIT_ANALYSIS) == 0 ||
-            g_strcmp0(url, CIRCUIT_DESIGNER) == 0 ||
-            g_strcmp0(url, ESP32_MASTER) == 0 ||
-            g_strcmp0(url, KOTIN_MASTER) == 0 ||
-            g_strcmp0(url, NA_NEWS) == 0 ||
-            g_strcmp0(url, OPENCART_MASTER) == 0 ||
-            g_strcmp0(url, POKADOTJS_AI) == 0 ||
-            g_strcmp0(url, PYTHON_YODA) == 0 ||
-            g_strcmp0(url, RUST_MASTER) == 0 ||
-            g_strcmp0(url, STORY_UNIVERSE) == 0 ||
-            g_strcmp0(url, SVG_ICON_DESIGNER) == 0 ||
-            g_strcmp0(url, TESLA_CHINESE) == 0 ||
-            g_strcmp0(url, BIANQUE) == 0 ||
-            g_strcmp0(url, RY_IOT) == 0 ||
-            g_strcmp0(url, JY_FRAME) == 0 ||
-            g_strcmp0(url, JY_GENERATOR) == 0 ||
-            g_strcmp0(url, JY_IOT) == 0 ||
-            g_strcmp0(url, JY_QUARTZ) == 0 ||
-            g_strcmp0(url, JY_SYSTEM) == 0 ||
-            g_strcmp0(url, RUOYI) == 0 ||
-            g_strcmp0(url, YIJING) == 0 ||
-            g_strcmp0(url, LIGHTS) == 0 ||
-            g_strcmp0(url, SDK) == 0 ||
-            g_strcmp0(url, SPRINGBOOT) == 0 ||
-            g_strcmp0(url, SHELL) == 0 ||
-            g_strcmp0(url, FASHION) == 0 ) {
-            g_signal_connect(web_view,
-                             "load-changed",
-                             G_CALLBACK(on_load_finished),
-                             NULL);
-        }
-    } else {
-        g_warning("Invalid WebKitWebView.");
+        // Optional: connect load-finished → auto-follow (if not already connected globally)
+        // In your current design it's better to connect it once in main or url_manager
     }
 }
 
-GtkWidget* add_bookmark_menu(GtkEntry *url_entry) {
+// ──────────────────────────────────────────────
+// Creates the Bookmark submenu (only bookmarks — no AutoClick here)
+// ──────────────────────────────────────────────
+GtkWidget* add_bookmark_menu(GtkEntry *url_entry)
+{
     GtkWidget *bookmark_menu = gtk_menu_new();
-    GtkWidget *menu_item_start = gtk_menu_item_new_with_label("Start Page");
-    GtkWidget *menu_item_api = gtk_menu_item_new_with_label("API Page");
-    GtkWidget *menu_item_circuit_analysis = gtk_menu_item_new_with_label("Circuit AI Designer");
-    GtkWidget *menu_item_circuit_designer = gtk_menu_item_new_with_label("Circuit Analysis AI");
-    GtkWidget *menu_item_esp32 = gtk_menu_item_new_with_label("ESP32 Master");
-    GtkWidget *menu_item_kotlin_master = gtk_menu_item_new_with_label("Kotlin Master AI");
-    GtkWidget *menu_item_na_news = gtk_menu_item_new_with_label("North America News");
-    GtkWidget *menu_item_opencart = gtk_menu_item_new_with_label("Opencart Master");
-    GtkWidget *menu_item_polkadot = gtk_menu_item_new_with_label("PolkadotJS AI");
-    GtkWidget *menu_item_python_yoda = gtk_menu_item_new_with_label("Python Master Yoda");
-    GtkWidget *menu_item_rocky_linux = gtk_menu_item_new_with_label("Rocky Linux");
-    GtkWidget *menu_item_rust_master = gtk_menu_item_new_with_label("Rust Master AI");
-    GtkWidget *menu_item_story_universe = gtk_menu_item_new_with_label("Story Universe");
-    GtkWidget *menu_item_svg_icon_designer = gtk_menu_item_new_with_label("SVG icon designer");
-    GtkWidget *menu_item_tesla_chinese = gtk_menu_item_new_with_label("Testla Chinese");
-    GtkWidget *menu_item_bianque = gtk_menu_item_new_with_label("Bian Que");
-    GtkWidget *menu_item_ry_iot = gtk_menu_item_new_with_label("RuoYi IOT");
-    GtkWidget *menu_item_jy_frame = gtk_menu_item_new_with_label("JuYuan Framework");
-    GtkWidget *menu_item_jy_generator = gtk_menu_item_new_with_label("JuYuan Generator");
-    GtkWidget *menu_item_jy_iot = gtk_menu_item_new_with_label("JuYuan IOT");
-    GtkWidget *menu_item_jy_quartz = gtk_menu_item_new_with_label("JuYuan Quartz");
-    GtkWidget *menu_item_jy_system = gtk_menu_item_new_with_label("JuYuan System");
-    GtkWidget *menu_item_ruoyi = gtk_menu_item_new_with_label("RuoYi 4.8.3");
-    GtkWidget *menu_item_yijing = gtk_menu_item_new_with_label("Yi Jing");
-    GtkWidget *menu_item_lights = gtk_menu_item_new_with_label("Emergency Lightings");
-    GtkWidget *menu_item_sdk = gtk_menu_item_new_with_label("SDKMan");
-    GtkWidget *menu_item_springboot = gtk_menu_item_new_with_label("Springboot");
-    GtkWidget *menu_item_shell = gtk_menu_item_new_with_label("Shell Script");
-    GtkWidget *menu_item_fashion = gtk_menu_item_new_with_label("Fashion Model Analysis");
 
-    // Set user data for menu items
-    g_object_set_data(G_OBJECT(menu_item_start), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_api), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_circuit_analysis), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_circuit_designer), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_esp32), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_kotlin_master), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_na_news), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_opencart), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_polkadot), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_python_yoda), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_rocky_linux), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_rust_master), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_story_universe), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_svg_icon_designer), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_tesla_chinese), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_bianque), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_ry_iot), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_jy_frame), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_jy_generator), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_jy_iot), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_jy_quartz), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_jy_system), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_ruoyi), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_yijing), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_lights), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_sdk), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_springboot), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_shell), "url_entry", url_entry);
-    g_object_set_data(G_OBJECT(menu_item_fashion), "url_entry", url_entry);
-    
-    g_signal_connect_data(menu_item_start, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)START_PAGE, NULL, 0);
-    g_signal_connect_data(menu_item_api, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)API_PAGE, NULL, 0);
-    g_signal_connect_data(menu_item_circuit_analysis, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)CIRCUIT_ANALYSIS, NULL, 0);
-    g_signal_connect_data(menu_item_circuit_designer, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)CIRCUIT_DESIGNER, NULL, 0);
-    g_signal_connect_data(menu_item_esp32, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)ESP32_MASTER, NULL, 0);
-    g_signal_connect_data(menu_item_kotlin_master, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)KOTIN_MASTER, NULL, 0);
-    g_signal_connect_data(menu_item_na_news, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)NA_NEWS, NULL, 0);
-    g_signal_connect_data(menu_item_opencart, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)OPENCART_MASTER, NULL, 0);
-    g_signal_connect_data(menu_item_polkadot, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)POKADOTJS_AI, NULL, 0);
-    g_signal_connect_data(menu_item_python_yoda, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)PYTHON_YODA, NULL, 0);
-    g_signal_connect_data(menu_item_rocky_linux, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)ROCKYLINUX_PAGE, NULL, 0 );
-    g_signal_connect_data(menu_item_rust_master, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)RUST_MASTER, NULL, 0 );
-    g_signal_connect_data(menu_item_story_universe, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)STORY_UNIVERSE, NULL, 0 );
-    g_signal_connect_data(menu_item_svg_icon_designer, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)SVG_ICON_DESIGNER, NULL, 0 );
-    g_signal_connect_data(menu_item_tesla_chinese, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)TESLA_CHINESE, NULL, 0 );
-    g_signal_connect_data(menu_item_bianque, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)BIANQUE, NULL, 0 );
-    g_signal_connect_data(menu_item_ry_iot, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)RY_IOT, NULL, 0 );
-    g_signal_connect_data(menu_item_jy_frame, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)JY_FRAME, NULL, 0 );
-    g_signal_connect_data(menu_item_jy_generator, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)JY_GENERATOR, NULL, 0 );
-    g_signal_connect_data(menu_item_jy_iot, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)JY_IOT, NULL, 0 );
-    g_signal_connect_data(menu_item_jy_quartz, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)JY_QUARTZ, NULL, 0 );
-    g_signal_connect_data(menu_item_jy_system, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)JY_SYSTEM, NULL, 0 );
-    g_signal_connect_data(menu_item_ruoyi, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)RUOYI, NULL, 0 );
-    g_signal_connect_data(menu_item_yijing, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)YIJING, NULL, 0 );
-    g_signal_connect_data(menu_item_lights, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)LIGHTS, NULL, 0 );
-    g_signal_connect_data(menu_item_sdk, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)SDK, NULL, 0 );
-    g_signal_connect_data(menu_item_springboot, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)SPRINGBOOT, NULL, 0 );
-    g_signal_connect_data(menu_item_shell, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)SHELL, NULL, 0 );
-    g_signal_connect_data(menu_item_fashion, "activate", G_CALLBACK(on_menu_item_clicked), (gpointer)FASHION, NULL, 0 );
+    // Helper macro to reduce repetition
+    #define ADD_BOOKMARK(label, url) do { \
+        GtkWidget *item = gtk_menu_item_new_with_label(label); \
+        g_signal_connect_data(item, "activate", G_CALLBACK(on_menu_item_clicked), \
+                              (gpointer)(url), NULL, 0); \
+        g_object_set_data(G_OBJECT(item), "url_entry", url_entry); \
+        gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), item); \
+    } while (0)
 
-    // Add menu items to the bookmark menu
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_start);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_api);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_bianque);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_circuit_analysis);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_circuit_designer);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_lights);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_esp32);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_fashion);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_jy_frame);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_jy_generator);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_jy_iot);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_jy_quartz);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_jy_system);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_kotlin_master);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_na_news);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_opencart);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_polkadot);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_python_yoda);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_rocky_linux);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_ruoyi);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_ry_iot);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_rust_master);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_sdk);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_shell);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_springboot);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_story_universe);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_svg_icon_designer);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_tesla_chinese);
-    gtk_menu_shell_append(GTK_MENU_SHELL(bookmark_menu), menu_item_yijing);
+    ADD_BOOKMARK("Start Page",      START_PAGE);
+    ADD_BOOKMARK("API Page",        API_PAGE);
+    ADD_BOOKMARK("BianQue",         BIANQUE);
+    ADD_BOOKMARK("Circuit Analysis",CIRCUIT_ANALYSIS);
+    ADD_BOOKMARK("Circuit Designer",CIRCUIT_DESIGNER);
+    ADD_BOOKMARK("Emergency Lights",LIGHTS);
+    ADD_BOOKMARK("ESP32 Master",    ESP32_MASTER);
+    ADD_BOOKMARK("Fashion Model",   FASHION);
+    ADD_BOOKMARK("JuYuan Framework",JY_FRAME);
+    ADD_BOOKMARK("JuYuan Generator",JY_GENERATOR);
+    ADD_BOOKMARK("JuYuan IOT",      JY_IOT);
+    ADD_BOOKMARK("JuYuan Quartz",   JY_QUARTZ);
+    ADD_BOOKMARK("JuYuan System",   JY_SYSTEM);
+    ADD_BOOKMARK("Kotlin Master",   KOTIN_MASTER);
+    ADD_BOOKMARK("NorthAmericaNews",NA_NEWS);
+    ADD_BOOKMARK("Opencart Master", OPENCART_MASTER);
+    ADD_BOOKMARK("PolkadotJS AI",   POKADOTJS_AI);
+    ADD_BOOKMARK("Python Yoda",     PYTHON_YODA);
+    ADD_BOOKMARK("Rocky Linux",     ROCKYLINUX_PAGE);
+    ADD_BOOKMARK("RuoYi",           RUOYI);
+    ADD_BOOKMARK("RuoYi IOT",       RY_IOT);
+    ADD_BOOKMARK("Rust Master",     RUST_MASTER);
+    ADD_BOOKMARK("SDKMAN",          SDK);
+    ADD_BOOKMARK("Shell Script",    SHELL);
+    ADD_BOOKMARK("Spring Boot",     SPRINGBOOT);
+    ADD_BOOKMARK("Story Universe",  STORY_UNIVERSE);
+    ADD_BOOKMARK("SVG Icon Designer",SVG_ICON_DESIGNER);
+    ADD_BOOKMARK("Tesla Chinese",   TESLA_CHINESE);
+    ADD_BOOKMARK("Yi Jing",         YIJING);
 
-    // Create a menu item for the bookmark menu
+    #undef ADD_BOOKMARK
+
     GtkWidget *bookmark_menu_item = gtk_menu_item_new_with_label("Bookmark");
     gtk_menu_item_set_submenu(GTK_MENU_ITEM(bookmark_menu_item), bookmark_menu);
 
-    return bookmark_menu_item; // Return the menu item
+    return bookmark_menu_item;
 }
